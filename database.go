@@ -12,6 +12,8 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 	_ "modernc.org/sqlite"
+
+	"path/filepath"
 )
 
 var db *sql.DB
@@ -21,20 +23,27 @@ var ErrKategoriMasihDigunakan = errors.New("kategori masih digunakan")
 // ==============================================
 // DATABASE INITIALIZATION
 // ==============================================
+
 func initDB() {
 	log.Println("Database INIT Start")
 
-	var err error
-
-	db, err = sql.Open("sqlite", "./inventaris.db")
+	appDir, err := getAppDir()
 	if err != nil {
-		log.Fatal(err)
+		log.Fatal("Gagal menentukan lokasi aplikasi:", err)
+	}
+
+	dbPath := filepath.Join(appDir, "inventaris.db")
+
+	db, err = sql.Open("sqlite", dbPath)
+	if err != nil {
+		log.Fatal("Gagal membuka database:", err)
 	}
 
 	createTable()
 	createInitialSuperAdministrator()
 
 	log.Println("Database INIT Success")
+	log.Println("Database location:", dbPath)
 }
 
 // ==============================================
@@ -697,11 +706,7 @@ func generateKodeBarang(kategoriID string) (string, error) {
 	`, kategoriID).Scan(&kodeTerakhir)
 
 	if err == sql.ErrNoRows {
-		return fmt.Sprintf(
-			"%s-%03d",
-			kodeKategori,
-			1,
-		), nil
+		return fmt.Sprintf("%s-%03d", kodeKategori, 1), nil
 	}
 
 	if err != nil {
@@ -710,11 +715,16 @@ func generateKodeBarang(kategoriID string) (string, error) {
 
 	var nomor int
 
-	fmt.Scanf(
+	// Membaca nomor dari kode barang terakhir
+	_, err = fmt.Sscanf(
 		kodeTerakhir,
 		kodeKategori+"-%d",
 		&nomor,
 	)
+
+	if err != nil {
+		return "", err
+	}
 
 	nomor++
 

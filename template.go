@@ -3,6 +3,7 @@ package main
 import (
 	"html/template"
 	"net/http"
+	"path/filepath"
 )
 
 type TemplateData struct {
@@ -19,11 +20,19 @@ func renderTemplate(
 	activePage string,
 	data interface{},
 ) {
+	appDir, err := getAppDir()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	templateDir := filepath.Join(appDir, "templates")
+
 	tmpl, err := template.ParseFiles(
-		"templates/"+filename,
-		"templates/partials/navbar.html",
-		"templates/partials/footer.html",
-		"templates/partials/flash.html",
+		filepath.Join(templateDir, filename),
+		filepath.Join(templateDir, "partials/navbar.html"),
+		filepath.Join(templateDir, "partials/footer.html"),
+		filepath.Join(templateDir, "partials/flash.html"),
 	)
 
 	if err != nil {

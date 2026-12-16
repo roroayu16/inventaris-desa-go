@@ -138,6 +138,55 @@
                 </span>
             </div>
 
+            <!-- Tombol Keluar Aplikasi -->
+            <div class="text-center mt-5 mb-3">
+                <button
+                    type="button"
+                    class="btn btn-outline-danger px-4"
+                    data-bs-toggle="modal"
+                    data-bs-target="#keluarAplikasiModal">
+                    <i class="bi bi-power me-2"></i>
+                    Keluar Aplikasi
+                </button>
+            </div>
+
+            <!-- Konfirmasi Keluar Aplikasi -->
+            <div class="modal fade" id="keluarAplikasiModal" tabindex="-1" 
+                aria-labelledby="keluarAplikasiLabel" aria-hidden="true">
+                <div class="modal-dialog modal-dialog-centered">
+                    <div class="modal-content">
+                        <div class="modal-header">
+                            <h5 class="modal-title" id="keluarAplikasiLabel">
+                                Keluar dari Aplikasi SIPACAR?
+                            </h5>
+                            <button type="button" class="btn-close" 
+                                data-bs-dismiss="modal" aria-label="Close">
+                            </button>
+                        </div>
+
+                        <div class="modal-body">
+                            Apakah Anda yakin ingin keluar dari aplikasi SIPACAR?
+                            <br><br>
+                            Pastikan Anda telah menyimpan semua perubahan sebelum keluar.
+                            Semua sesi login akan berakhir, dan Anda harus masuk kembali untuk mengakses aplikasi.
+                        </div>
+
+                        <div class="modal-footer">
+                            <button type="button" class="btn btn-secondary" 
+                                data-bs-dismiss="modal">
+                                Batal
+                            </button>
+                            <form method="POST" action="/keluar-aplikasi">
+                                <button type="submit" class="btn btn-danger">
+                                    <i class="bi bi-power me-1"></i>
+                                    Ya, Keluar Aplikasi
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
         </div>
     </div>
 

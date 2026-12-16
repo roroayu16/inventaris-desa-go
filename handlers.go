@@ -473,6 +473,75 @@ func logoutHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // ==============================================
+// KELUAR APLIKASI
+// ==============================================
+func keluarAplikasiHandler(
+	w http.ResponseWriter,
+	r *http.Request,
+	shutdownCh chan struct{},
+) {
+	// Hanya menerima metode POST
+	if r.Method != http.MethodPost {
+		http.Error(w, "Metode tidak diizinkan", http.StatusMethodNotAllowed)
+		return
+	}
+
+	// Catat aktivitas jika ada pengguna yang sedang login
+	user, err := getCurrentUser(r)
+	if err == nil {
+		err = logActivity(
+			user.ID,
+			"keluar_aplikasi",
+			"Pengguna menghentikan aplikasi SIPACAR",
+		)
+		if err != nil {
+			log.Println("Gagal mencatat log kegiatan:", err)
+		}
+	}
+
+	// Hapus seluruh sesi login
+	_, err = db.Exec(`DELETE FROM sessions`)
+	if err != nil {
+		log.Println("Gagal menghapus sesi login:", err)
+		http.Error(w, "Gagal menghentikan aplikasi", http.StatusInternalServerError)
+		return
+	}
+
+	// Hapus cookie sesi pada browser
+	http.SetCookie(w, &http.Cookie{
+		Name:     "session_token",
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+
+	// Tampilkan pesan sebelum server dihentikan
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`
+		<!DOCTYPE html>
+		<html lang="id">
+		<head>
+			<meta charset="UTF-8">
+			<title>SIPACAR Berhenti</title>
+		</head>
+		<body style="font-family: Arial; text-align: center; padding: 50px;">
+			<h2>SIPACAR telah dihentikan.</h2>
+			<p>Anda dapat menutup halaman browser ini.</p>
+		</body>
+		</html>
+	`))
+
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+
+	close(shutdownCh)
+}
+
+// ==============================================
 // DASHBOARD
 // ==============================================
 

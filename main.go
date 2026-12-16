@@ -1,17 +1,31 @@
 package main
 
 import (
+	"context"
 	"log"
+	"net"
 	"net/http"
+	"os/exec"
+	"path/filepath"
+	"time"
 )
 
 func main() {
 	initDB()
 
+	shutdownCh := make(chan struct{})
+	appDir, err := getAppDir()
+
+	if err != nil {
+		log.Fatal("Gagal menentukan lokasi aplikasi:", err)
+	}
+
+	staticDir := filepath.Join(appDir, "static")
+
 	http.Handle(
 		"/static/", http.StripPrefix(
 			"/static/", http.FileServer(
-				http.Dir("static"),
+				http.Dir(staticDir),
 			),
 		),
 	)
@@ -38,6 +52,11 @@ func main() {
 	// LOGOUT
 	http.HandleFunc("/logout", logoutHandler)
 
+	// KELUAR APLIKASI
+	http.HandleFunc("/keluar-aplikasi", func(w http.ResponseWriter, r *http.Request) {
+		keluarAplikasiHandler(w, r, shutdownCh)
+	})
+
 	// BARANG
 	http.HandleFunc("/barang", requireLogin(barangHandler))
 	http.HandleFunc("/barang/tambah", requireLogin(tambahBarangHandler))
@@ -60,9 +79,51 @@ func main() {
 	// LAPORAN
 	http.HandleFunc("/export/barang", requireLogin(exportBarangExcelHandler))
 
-	log.Println("server berjalan di http://localhost:8080")
+	serverAddr := "127.0.0.1:8080"
+	serverURL := "http://" + serverAddr
 
-	if err := http.ListenAndServe(":8080", nil); err != nil {
-		log.Fatal(err)
+	listener, err := net.Listen("tcp", serverAddr)
+	if err != nil {
+		log.Fatal("Gagal memulai server:", err)
+	}
+
+	server := &http.Server{
+		Addr:    serverAddr,
+		Handler: http.DefaultServeMux,
+	}
+
+	log.Println("Server berjalan di", serverURL)
+
+	go func() {
+		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
+			log.Println("Server berhenti:", err)
+		}
+	}()
+
+	openBrowser(serverURL)
+
+	// Menunggu perintah keluar Aplikasi
+	<-shutdownCh
+
+	// Menghentikan server secara teratur
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := server.Shutdown(ctx); err != nil {
+		log.Println("Gagal menghentikan server:", err)
+	}
+
+	// Menutup koneksi database
+	if err := db.Close(); err != nil {
+		log.Println("Gagal menutup koneksi database:", err)
+	}
+
+	log.Println("Aplikasi SIPACAR berhasil dihentikan.")
+}
+
+func openBrowser(url string) {
+	err := exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+	if err != nil {
+		log.Println("Gagal membuka browser:", err)
 	}
 }
