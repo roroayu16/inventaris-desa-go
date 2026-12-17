@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -79,6 +81,17 @@ func createTable() {
 	`
 
 	if _, err := db.Exec(queryKategori); err != nil {
+		log.Fatal(err)
+	}
+
+	// URUTAN KODE BARANG
+	queryUrutanKodeBarang := `
+	CREATE TABLE IF NOT EXISTS urutan_kode_barang (
+		kategori_id INTEGER PRIMARY KEY,
+		nomor_terakhir INTEGER NOT NULL DEFAULT 0
+	);
+	`
+	if _, err := db.Exec(queryUrutanKodeBarang); err != nil {
 		log.Fatal(err)
 	}
 
@@ -681,11 +694,14 @@ func changeUserPassword(
 // BARANG
 // ==============================================
 
-func generateKodeBarang(kategoriID string) (string, error) {
+func generateKodeBarang(
+	tx *sql.Tx,
+	kategoriID string,
+) (string, error) {
 
 	var kodeKategori string
 
-	err := db.QueryRow(`
+	err := tx.QueryRow(`
 		SELECT kode
 		FROM kategori
 		WHERE id = ?
@@ -695,52 +711,88 @@ func generateKodeBarang(kategoriID string) (string, error) {
 		return "", err
 	}
 
-	var kodeTerakhir string
+	var nomorTerakhir int
 
-	err = db.QueryRow(`
-		SELECT kode_barang
-		FROM barang
+	err = tx.QueryRow(`
+		SELECT nomor_terakhir
+		FROM urutan_kode_barang
 		WHERE kategori_id = ?
-		ORDER BY kode_barang DESC
-		LIMIT 1
-	`, kategoriID).Scan(&kodeTerakhir)
+	`, kategoriID).Scan(&nomorTerakhir)
 
 	if err == sql.ErrNoRows {
-		return fmt.Sprintf("%s-%03d", kodeKategori, 1), nil
-	}
+		// Belum ada catatan nomor untuk kategori ini.
+		// Ambil nomor terbesar dari barang yang sudah ada.
+		err = tx.QueryRow(`
+			SELECT COALESCE(
+				MAX(
+					CAST(
+						SUBSTR(
+							kode_barang,
+							LENGTH(?) + 2
+						) AS INTEGER
+					)
+				),
+				0
+			)
+			FROM barang
+			WHERE kategori_id = ?
+			AND kode_barang LIKE ?
+		`,
+			kodeKategori,
+			kategoriID,
+			kodeKategori+"-%",
+		).Scan(&nomorTerakhir)
 
-	if err != nil {
+		if err != nil {
+			return "", err
+		}
+	} else if err != nil {
 		return "", err
 	}
 
-	var nomor int
+	nomorBerikutnya := nomorTerakhir + 1
 
-	// Membaca nomor dari kode barang terakhir
-	_, err = fmt.Sscanf(
-		kodeTerakhir,
-		kodeKategori+"-%d",
-		&nomor,
+	_, err = tx.Exec(`
+		INSERT INTO urutan_kode_barang (
+			kategori_id,
+			nomor_terakhir
+		)
+		VALUES (?, ?)
+		ON CONFLICT(kategori_id)
+		DO UPDATE SET
+			nomor_terakhir = excluded.nomor_terakhir
+	`,
+		kategoriID,
+		nomorBerikutnya,
 	)
 
 	if err != nil {
 		return "", err
 	}
 
-	nomor++
-
 	kodeBaru := fmt.Sprintf(
 		"%s-%03d",
 		kodeKategori,
-		nomor,
+		nomorBerikutnya,
 	)
 
 	return kodeBaru, nil
 }
 
 func sinkronkanKodeBarang(kategoriID string) error {
+
+	// Mulai transaksi
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+
+	defer tx.Rollback()
+
+	// Ambil kode kategori terbaru
 	var kodeKategori string
 
-	err := db.QueryRow(`
+	err = tx.QueryRow(`
 		SELECT kode
 		FROM kategori
 		WHERE id = ?
@@ -750,65 +802,129 @@ func sinkronkanKodeBarang(kategoriID string) error {
 		return err
 	}
 
-	rows, err := db.Query(`
-		SELECT id
+	// Ambil barang dalam kategori
+	rows, err := tx.Query(`
+		SELECT id, kode_barang
 		FROM barang
 		WHERE kategori_id = ?
-		ORDER BY kode_barang
+		ORDER BY id ASC
 	`, kategoriID)
 
 	if err != nil {
 		return err
 	}
 
-	var barangIDs []int
+	type DataKodeBarang struct {
+		ID         int
+		KodeBarang string
+	}
+
+	var daftarBarang []DataKodeBarang
+	nomorTerbesar := 0
 
 	for rows.Next() {
-		var barangID int
+		var data DataKodeBarang
 
-		err := rows.Scan(&barangID)
+		err := rows.Scan(
+			&data.ID,
+			&data.KodeBarang,
+		)
 
 		if err != nil {
+			rows.Close()
 			return err
 		}
 
-		barangIDs = append(
-			barangIDs,
-			barangID,
+		// Ambil nomor di bagian akhir kode barang
+		posisi := strings.LastIndex(data.KodeBarang, "-")
+
+		if posisi == -1 {
+			rows.Close()
+			return fmt.Errorf(
+				"format kode barang tidak valid: %s",
+				data.KodeBarang,
+			)
+		}
+
+		nomor, err := strconv.Atoi(
+			data.KodeBarang[posisi+1:],
+		)
+
+		if err != nil {
+			rows.Close()
+			return fmt.Errorf(
+				"nomor kode barang tidak valid: %s",
+				data.KodeBarang,
+			)
+		}
+
+		if nomor > nomorTerbesar {
+			nomorTerbesar = nomor
+		}
+
+		daftarBarang = append(
+			daftarBarang,
+			data,
 		)
 	}
 
-	// Tutup rows sebelum melakukan UPDATE
-	// untuk menghindari SQLITE_BUSY
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+
 	rows.Close()
 
-	nomor := 1
+	// Ubah awalan kode tanpa mengubah nomor urut
+	for _, data := range daftarBarang {
 
-	for _, barangID := range barangIDs {
-
-		kodeBaru := fmt.Sprintf(
-			"%s-%03d",
-			kodeKategori,
-			nomor,
+		posisi := strings.LastIndex(
+			data.KodeBarang,
+			"-",
 		)
 
-		_, err = db.Exec(`
+		nomor := data.KodeBarang[posisi+1:]
+
+		kodeBaru := kodeKategori + "-" + nomor
+
+		_, err := tx.Exec(`
 			UPDATE barang
 			SET kode_barang = ?
 			WHERE id = ?
 		`,
 			kodeBaru,
-			barangID,
+			data.ID,
 		)
 
 		if err != nil {
 			return err
 		}
-
-		nomor++
 	}
 
-	return nil
+	// Pastikan nomor terakhir tersimpan
+	// tanpa menurunkan nomor yang sudah pernah digunakan
+	_, err = tx.Exec(`
+		INSERT INTO urutan_kode_barang (
+			kategori_id,
+			nomor_terakhir
+		)
+		VALUES (?, ?)
+		ON CONFLICT(kategori_id)
+		DO UPDATE SET
+			nomor_terakhir = MAX(
+				urutan_kode_barang.nomor_terakhir,
+				excluded.nomor_terakhir
+			)
+	`,
+		kategoriID,
+		nomorTerbesar,
+	)
+
+	if err != nil {
+		return err
+	}
+
+	return tx.Commit()
 }
 
 func getAllBarang() ([]Barang, error) {
@@ -919,28 +1035,42 @@ func getBarangByID(id int) (Barang, error) {
 	return barang, err
 }
 
-func insertBarang(kategoriID, nama, jumlah, tempat, kondisi string) error {
-	kodeBarang, err := generateKodeBarang(kategoriID)
+func insertBarang(
+	kategoriID string,
+	nama string,
+	jumlah string,
+	tempat string,
+	kondisi string,
+) error {
 
+	// Mulai transaksi database
+	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 
-	query := `
-	INSERT INTO barang (
-		kode_barang,
-		kategori_id,
-		nama,
-		stok_awal,
-		jumlah,
-		tempat,
-		kondisi
-	)
-	VALUES (?, ?, ?, ?, ?, ?, ?)
-	`
+	// Batalkan transaksi jika terjadi kesalahan
+	defer tx.Rollback()
 
-	_, err = db.Exec(
-		query,
+	// Buat kode barang sekaligus memperbarui nomor terakhir
+	kodeBarang, err := generateKodeBarang(tx, kategoriID)
+	if err != nil {
+		return err
+	}
+
+	// Simpan barang baru
+	_, err = tx.Exec(`
+		INSERT INTO barang (
+			kode_barang,
+			kategori_id,
+			nama,
+			stok_awal,
+			jumlah,
+			tempat,
+			kondisi
+		)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`,
 		kodeBarang,
 		kategoriID,
 		nama,
@@ -950,7 +1080,12 @@ func insertBarang(kategoriID, nama, jumlah, tempat, kondisi string) error {
 		kondisi,
 	)
 
-	return err
+	if err != nil {
+		return err
+	}
+
+	// Simpan seluruh perubahan transaksi
+	return tx.Commit()
 }
 
 func updateBarang(
@@ -1120,22 +1255,65 @@ func updateKategori(id, kode, nama string) error {
 }
 
 func deleteKategori(id string) error {
-	jumlah, err := getJumlahBarangByKategori(id)
+
+	// Mulai transaksi database
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+
+	defer tx.Rollback()
+
+	// Periksa apakah kategori masih memiliki barang
+	var jumlah int
+
+	err = tx.QueryRow(`
+		SELECT COUNT(*)
+		FROM barang
+		WHERE kategori_id = ?
+	`, id).Scan(&jumlah)
 
 	if err != nil {
 		return err
 	}
 
+	// Kategori tidak boleh dihapus jika masih digunakan
 	if jumlah > 0 {
 		return ErrKategoriMasihDigunakan
 	}
 
-	_, err = db.Exec(`
+	// Hapus riwayat nomor urut kategori
+	_, err = tx.Exec(`
+		DELETE FROM urutan_kode_barang
+		WHERE kategori_id = ?
+	`, id)
+
+	if err != nil {
+		return err
+	}
+
+	// Hapus kategori
+	result, err := tx.Exec(`
 		DELETE FROM kategori
 		WHERE id = ?
 	`, id)
 
-	return err
+	if err != nil {
+		return err
+	}
+
+	// Pastikan kategori memang ditemukan
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+
+	if affected == 0 {
+		return sql.ErrNoRows
+	}
+
+	// Simpan perubahan
+	return tx.Commit()
 }
 
 func getJumlahBarangByKategori(id string) (int, error) {
